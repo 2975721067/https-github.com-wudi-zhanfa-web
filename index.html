@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>无敌战法 · 资金收益计算器</title>
+  <meta name="description" content="无敌战法：上传交易明细CSV，设置初始资金和手续费，在线计算总盈利与权益曲线。">
+  <style>
+    :root { --bg:#0b0f19; --card:#121826; --muted:#9aa4b2; --text:#e5e7eb; --accent:#3b82f6; }
+    *{box-sizing:border-box}
+    body{margin:0;background:var(--bg);color:var(--text);font:16px/1.6 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial;}
+    header{padding:24px 16px;text-align:center;border-bottom:1px solid #1f2937}
+    header h1{margin:0;font-size:20px;letter-spacing:1px}
+    .wrap{max-width:980px;margin:0 auto;padding:20px}
+    .card{background:var(--card);border:1px solid #1f2937;border-radius:14px;padding:18px;margin-bottom:16px}
+    label{display:block;margin:10px 0 6px;color:var(--muted);font-size:14px}
+    input[type="number"],select{width:100%;padding:10px;border-radius:10px;border:1px solid #2b3443;background:#0f1522;color:#e5e7eb}
+    input[type="file"]{width:100%}
+    .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+    .btn{display:inline-block;background:var(--accent);color:#fff;border:none;padding:10px 16px;border-radius:10px;font-weight:600;cursor:pointer}
+    .btn[disabled]{opacity:.6;cursor:not-allowed}
+    .muted{color:var(--muted);font-size:14px}
+    .result{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
+    .kpi{background:#0f1522;border:1px solid #1f2937;border-radius:12px;padding:14px}
+    .kpi b{display:block;font-size:18px;margin-bottom:4px}
+    .footer{color:#6b7280;font-size:13px;text-align:center;margin:24px 0}
+    a{color:#93c5fd}
+    .tips{font-size:14px;color:#9aa4b2}
+    .hidden{display:none}
+    .code{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;background:#0f1522;border:1px solid #1f2937;border-radius:10px;padding:10px;overflow:auto}
+  </style>
+</head>
+<body>
+  <header>
+    <h1>无敌战法 · 资金收益计算器（本地运行 / 适配微信）</h1>
+    <div class="muted">上传由回测脚本导出的交易明细 CSV（<code>买入日, 代码, 买入价, 卖出日, 卖出价</code>），一键计算总盈利与权益曲线。</div>
+  </header>
+
+  <div class="wrap">
+    <div class="card">
+      <div class="grid">
+        <div>
+          <label>初始资金（¥）</label>
+          <input id="capital" type="number" min="1" step="1" value="100000">
+        </div>
+        <div>
+          <label>单边费率（bps，10=0.10%）</label>
+          <input id="fee" type="number" min="0" step="1" value="10">
+        </div>
+      </div>
+      <label style="margin-top:14px;">选择交易明细 CSV 文件</label>
+      <input id="file" type="file" accept=".csv,text/csv">
+      <div style="margin-top:14px;display:flex;gap:10px;flex-wrap:wrap">
+        <button id="run" class="btn" disabled>计算收益</button>
+        <button id="dlCurve" class="btn" disabled>下载权益曲线 CSV</button>
+      </div>
+      <div id="msg" class="tips" style="margin-top:10px">提示：CSV 需包含列名：买入日, 代码, 买入价, 卖出日, 卖出价（与回测脚本一致）。</div>
+    </div>
+
+    <div id="summary" class="card hidden">
+      <h3 style="margin:0 0 10px">结果概览</h3>
+      <div class="result">
+        <div class="kpi"><b id="kpiStart">—</b><span class="muted">初始资金</span></div>
+        <div class="kpi"><b id="kpiEnd">—</b><span class="muted">结束资金</span></div>
+        <div class="kpi"><b id="kpiPnL">—</b><span class="muted">总盈利</span></div>
+        <div class="kpi"><b id="kpiRet">—</b><span class="muted">总收益率</span></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <details>
+        <summary>如何获得交易明细 CSV？（点开查看）</summary>
+        <p class="tips">在电脑上运行回测脚本，会自动生成交易明细 CSV：</p>
+        <div class="code"><pre>pip install akshare pandas numpy -U
+python wudi_zhanfa_backtest.py --start 2024-01-01 --exit open</pre></div>
+        <p class="tips">随后把生成的 <code>wdzf_trades_*.csv</code> 通过微信或本页面的文件选择框上传，即可计算金额。</p>
+      </details>
+    </div>
+
+    <div class="footer">© 无敌战法 · 本页纯本地计算，数据不上传服务器。适配微信内打开。</div>
+  </div>
+
+<script>
+(function(){
+  const fileInput = document.getElementById('file');
+  const runBtn = document.getElementById('run');
+  const dlBtn = document.getElementById('dlCurve');
+  const msg = document.getElementById('msg');
+  const capEl = document.getElementById('capital');
+  const feeEl = document.getElementById('fee');
+  const sumCard = document.getElementById('summary');
+  const kStart = document.getElementById('kpiStart');
+  const kEnd = document.getElementById('kpiEnd');
+  const kPnL = document.getElementById('kpiPnL');
+  const kRet = document.getElementById('kpiRet');
+
+  let equityCurveBlob = null;
+
+  fileInput.addEventListener('change', () => {
+    runBtn.disabled = !fileInput.files.length;
+    dlBtn.disabled = true;
+    equityCurveBlob = null;
+  });
+
+  runBtn.addEventListener('click', async () => {
+    try {
+      const capital = parseFloat(capEl.value);
+      const feeBps = parseFloat(feeEl.value);
+      if (!fileInput.files.length) return;
+      if (!(capital>0)) throw new Error("初始资金需大于0");
+      if (!(feeBps>=0)) throw new Error("费率(bps)需>=0");
+
+      const text = await fileInput.files[0].text();
+      const rows = parseCSV(text);
+      const required = ["买入日","代码","买入价","卖出日","卖出价"];
+      for (const col of required) {
+        if (!rows.columns.includes(col)) throw new Error("CSV缺少列：" + col);
+      }
+      const res = computePnL(rows.data, capital, feeBps/10000);
+      kStart.textContent = formatCurrency(capital);
+      kEnd.textContent = formatCurrency(res.equity);
+      kPnL.textContent = formatCurrency(res.equity - capital);
+      kRet.textContent = ( ((res.equity/capital)-1)*100 ).toFixed(2) + "%";
+      sumCard.classList.remove('hidden');
+
+      // build equity curve CSV
+      const csv = "date,equity\n" + res.curve.map(r => r.date + "," + r.equity.toFixed(2)).join("\n");
+      equityCurveBlob = new Blob([csv], {type:"text/csv;charset=utf-8"});
+      dlBtn.disabled = false;
+      msg.textContent = "计算完成 ✅";
+    } catch (e) {
+      msg.textContent = "错误：" + e.message;
+    }
+  });
+
+  dlBtn.addEventListener('click', () => {
+    if (!equityCurveBlob) return;
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(equityCurveBlob);
+    a.download = "equity_curve.csv";
+    a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href), 1000);
+  });
+
+  function parseCSV(text){
+    // lightweight CSV parser (no quotes in header; handles simple commas)
+    const lines = text.split(/\r?\n/).filter(Boolean);
+    if (!lines.length) return {columns:[], data:[]};
+    const columns = lines[0].split(",").map(s=>s.trim());
+    const data = [];
+    for (let i=1;i<lines.length;i++){
+      const cells = splitCSVLine(lines[i], columns.length);
+      if (cells.length !== columns.length) continue;
+      const row = {};
+      for (let c=0;c<columns.length;c++) row[columns[c]] = cells[c];
+      data.push(row);
+    }
+    return {columns, data};
+  }
+
+  function splitCSVLine(line, nCols){
+    // handle simple quotes and commas inside quotes
+    const out=[]; let cur=""; let inQ=false;
+    for (let i=0;i<line.length;i++){
+      const ch=line[i];
+      if (ch=='"'){ inQ=!inQ; continue; }
+      if (ch==',' && !inQ){ out.push(cur); cur=""; }
+      else cur+=ch;
+    }
+    out.push(cur);
+    // pad/truncate to nCols
+    if (out.length<nCols){ while(out.length<nCols) out.push(""); }
+    if (out.length>nCols){ out.length=nCols; }
+    return out.map(s=>s.trim());
+  }
+
+  function computePnL(rows, capital, fee){
+    // group by 买入日
+    const groups = {};
+    for (const r of rows){
+      if (!r["买入日"]) continue;
+      const d = (""+r["买入日"]).slice(0,10);
+      (groups[d] ||= []).push(r);
+    }
+    const days = Object.keys(groups).sort();
+    let equity = capital;
+    const curve = [];
+
+    for (const d of days){
+      const batch = groups[d];
+      const n = batch.length;
+      if (!n) continue;
+      const alloc = equity / n;
+      let pnlSum = 0;
+      for (const r of batch){
+        const buy = parseFloat(r["买入价"]);
+        const sell = parseFloat(r["卖出价"]);
+        if (!(buy>0) || !(sell>0)) continue;
+        const shares = (alloc * (1 - fee)) / buy;
+        const cashBack = shares * sell * (1 - fee);
+        pnlSum += (cashBack - alloc);
+      }
+      equity += pnlSum;
+      curve.push({date:d, equity});
+    }
+    return {equity, curve};
+  }
+
+  function formatCurrency(x){
+    return "¥" + (x||0).toLocaleString('zh-CN', {maximumFractionDigits:2});
+  }
+})();
+</script>
+</body>
+</html>
